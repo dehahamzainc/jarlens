@@ -1,5 +1,7 @@
 # JarLens
 
+[![Discord](https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Yt55FpTN77)
+
 Checks Minecraft mods for suspicious behavior **without running them**, and explains each finding in English or Turkish.
 
 [Türkçe](#türkçe)
@@ -92,6 +94,10 @@ npm test
 
 Open an issue for false alarms and missed behavior. Include the mod's name, version and official download page. **Do not upload malware or your own tokens.**
 
+## Community
+
+News and help are on [Discord](https://discord.gg/Yt55FpTN77).
+
 ## Türkçe
 
 JarLens, Minecraft modlarını **çalıştırmadan** inceler ve şüpheli noktaları nedenleriyle gösterir.
@@ -105,6 +111,8 @@ JarLens, Minecraft modlarını **çalıştırmadan** inceler ve şüpheli noktal
 3. Bulguları oku. Dosyaların bilgisayarından çıkmaz.
 
 > **Bulgu olmaması modun güvenli olduğunu kanıtlamaz.** Bulgu olması da modun zararlı olduğunu kanıtlamaz.
+
+Duyurular ve yardım için [Discord sunucumuza](https://discord.gg/Yt55FpTN77) gel.
 
 ## Credits
 
