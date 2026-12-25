@@ -1,5 +1,7 @@
 # JarLens
 
+![JarLens: look inside a mod before you run it](docs/cover.png)
+
 [![Discord](https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Yt55FpTN77)
 
 Checks Minecraft mods for suspicious behavior **without running them**, and explains each finding in English or Turkish.
