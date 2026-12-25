@@ -97,6 +97,39 @@ test('text hidden in byte arrays, XOR and Base64 is decoded', async () => {
   for (const place of hidden.places) assert.equal(place.evidence, 'http://example.invalid');
 });
 
+test('shifted, rolling XOR, encrypted text and single letters are decoded', async () => {
+  const result = await run(cls('HiddenMore'));
+  const hidden = result.findings.find((f) => f.rule === 'hidden-text');
+  assert.equal(hidden.count, 4);
+  for (const place of hidden.places) assert.equal(place.evidence, 'http://example.invalid');
+});
+
+test('joining a few words is not treated as hiding', async () => {
+  assert.deepEqual((await run(cls('JoinedWords'))).rules, []);
+});
+
+test('indirect token use is found and combined with a webhook', async () => {
+  assert.deepEqual((await run(cls('TokenLookup'))).rules, ['session-token-reflection']);
+  assert.equal((await run(cls('TokenLookup'), cls('Webhook'))).level, 'critical');
+});
+
+test('code disguised as another file is found and scanned', async () => {
+  const [, data] = cls('Webhook');
+  assert.deepEqual((await run(['assets/logo.png', data])).rules, ['discord-webhook', 'disguised-file']);
+  assert.deepEqual((await run(['Probe.bin', data])).rules, ['discord-webhook', 'unusual-code-file']);
+  assert.deepEqual((await run(['assets/data.bin', zip([cls('Webhook')])])).rules, ['discord-webhook']);
+  const program = Buffer.alloc(200);
+  program.write('MZ');
+  program.writeUInt32LE(128, 60);
+  program.write('PE', 128);
+  assert.deepEqual((await run(['assets/sound.ogg', program])).rules, ['disguised-file']);
+  assert.deepEqual((await run(['natives/library.dll', program])).rules, []);
+});
+
+test('ordinary files are not findings', async () => {
+  assert.deepEqual((await run(['a.txt', ''], ['b.txt', 'hello'], ['c.png', Buffer.from('89504e470d0a1a0a', 'hex')])).rules, []);
+});
+
 test('browser file names are found', async () => {
   assert.deepEqual((await run(cls('BrowserNames'))).rules, ['browser-data']);
 });

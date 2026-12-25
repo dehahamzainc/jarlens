@@ -30,6 +30,11 @@
       en: ['Reads the Minecraft session token', 'This token lets someone join servers as you. Some login and account mods need it.'],
       tr: ['Minecraft oturum anahtarını okuyor', 'Bu anahtarla sunuculara senin adınla girilebilir. Bazı hesap ve giriş modlarının buna ihtiyacı vardır.'],
     },
+    'session-token-reflection': {
+      level: 'medium',
+      en: ['Looks up the session token indirectly', 'The mod finds the session token by its name instead of using it openly. This can hide what the mod does.'],
+      tr: ['Oturum anahtarına dolaylı yoldan ulaşıyor', 'Mod oturum anahtarını açıkça kullanmak yerine adıyla arıyor. Bu, modun ne yaptığını gizleyebilir.'],
+    },
     'session-token-network-class': {
       level: 'high',
       en: ['Session token and network access in the same class', 'One class reads your session token and also uses the network. Addresses seen in the class are in brackets, but others may be hidden.'],
@@ -82,8 +87,8 @@
     },
     'hidden-text': {
       level: 'high',
-      en: ['Hidden address or system command', 'The mod hides this text with byte arrays, Base64, XOR or reversed letters.'],
-      tr: ['Gizlenmiş adres veya sistem ifadesi', 'Mod bu metni byte dizisi, Base64, XOR veya ters yazı ile gizliyor.'],
+      en: ['Hidden address or system command', 'The mod does not store this text openly. It is split into letters, encoded, reversed or lightly encrypted.'],
+      tr: ['Gizlenmiş adres veya sistem ifadesi', 'Mod bu metni açıkça yazmıyor. Harflere bölünmüş, kodlanmış, ters çevrilmiş veya basitçe şifrelenmiş.'],
     },
     'persistence': {
       level: 'medium',
@@ -114,6 +119,16 @@
       level: 'medium',
       en: ['Contains a program or script', 'There is an executable program or script inside the jar.'],
       tr: ['İçinde program veya betik var', 'Jar dosyasının içinde çalıştırılabilir bir program veya betik bulunuyor.'],
+    },
+    'disguised-file': {
+      level: 'high',
+      en: ['Code disguised as an ordinary file', 'This file is named like a picture, sound or text, but contains Java code or a Windows program.'],
+      tr: ['Sıradan dosya gibi gösterilen kod', 'Bu dosyanın adı resim, ses veya metin gibi ama içinde Java kodu ya da Windows programı var.'],
+    },
+    'unusual-code-file': {
+      level: 'low',
+      en: ['Code with an unusual file name', 'This file contains Java code or a Windows program, but its name does not say so. Some libraries do this.'],
+      tr: ['Alışılmadık adlı kod dosyası', 'Bu dosyada Java kodu veya Windows programı var ama adından anlaşılmıyor. Bazı kütüphaneler de bunu yapar.'],
     },
     'unreadable': {
       level: 'medium',
@@ -180,18 +195,30 @@
     return { view, entries };
   }
 
-  async function readEntry(bytes, view, entry, budget) {
+  // The start of a file is enough to tell what it really is.
+  async function peekEntry(bytes, view, entry) {
+    const { raw, stored } = locate(bytes, view, entry);
+    if (stored || !raw.length) return raw;
+    const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    const { value } = await reader.read();
+    reader.cancel().catch(() => {});
+    return value ?? new Uint8Array();
+  }
+
+  function locate(bytes, view, entry) {
     // Java ignores the encryption flag for class loading in some versions, so it is reported, not trusted.
     if (entry.flags & 1) throw new Error('encrypted');
     if (view.getUint32(entry.offset, true) !== 0x04034b50) throw new Error('damaged header');
     const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
     if (start + entry.packed > bytes.length) throw new Error('damaged data');
-    const raw = bytes.subarray(start, start + entry.packed);
+    if (entry.method !== 0 && entry.method !== 8) throw new Error('unknown compression');
+    return { raw: bytes.subarray(start, start + entry.packed), stored: entry.method === 0 };
+  }
+
+  async function readEntry(bytes, view, entry, budget) {
+    const { raw, stored } = locate(bytes, view, entry);
     const limit = Math.min(LIMITS.entryBytes, budget.left);
-    let data;
-    if (entry.method === 0) data = raw;
-    else if (entry.method === 8) data = await inflateRaw(raw, limit);
-    else throw new Error('unknown compression');
+    const data = stored ? raw : await inflateRaw(raw, limit);
     if (data.length > limit) throw new Error('too large');
     budget.left -= data.length;
     return data;
@@ -245,6 +272,7 @@
     }
 
     const arrays = [];
+    const built = [];
     at += 6;
     at += 2 + view.getUint16(at) * 2;
     for (let kind = 0; kind < 2; kind++) {
@@ -258,21 +286,27 @@
           const length = view.getUint32(at + 2);
           if (kind === 1 && name === 'Code') {
             const code = at + 14;
-            readArrays(bytes, view, pool, code, code + view.getUint32(at + 10), arrays);
+            readCode(bytes, view, pool, code, code + view.getUint32(at + 10), arrays, built);
           }
           at += 6 + length;
         }
       }
     }
-    return { strings, refs, arrays };
+    return { strings, refs, arrays, built };
   }
 
-  // Finds byte and char arrays that are filled with constants, a common way to hide text.
-  function readArrays(bytes, view, pool, start, end, out) {
+  // Finds byte and char arrays filled with constants, and text joined from constant pieces.
+  function readCode(bytes, view, pool, start, end, out, built) {
+    let pieces = [];
+    let constant = null;
+    const join = () => {
+      if (pieces.length > 1) built.push(pieces);
+      pieces = [];
+    };
     let current = null;
     let previous = 0;
     let last = 0;
-    const push = (value) => { previous = last; last = value; };
+    const push = (value) => { previous = last; last = value; constant = value; };
     const finish = () => { if (current && current.length >= 4) out.push(current); current = null; };
     let at = start;
     while (at < end) {
@@ -284,12 +318,21 @@
       else if (op === 18 || op === 19) {
         const item = pool[op === 18 ? bytes[at + 1] : view.getUint16(at + 1)];
         if (item?.tag === 3) push(item.value);
+        else constant = item?.tag === 8 ? pool[item.a] : null;
       } else if (op === 188) {
         finish();
         if (bytes[at + 1] === 8 || bytes[at + 1] === 5) current = [];
       } else if ((op === 84 || op === 85) && current && previous >= 0 && previous < 8192) {
         current[previous] = last;
-      }
+      } else if (op === 182) {
+        const ref = pool[view.getUint16(at + 1)];
+        const type = pool[ref?.b];
+        const call = `${pool[pool[ref?.a]?.a]}.${pool[type?.a]}${pool[type?.b]}`;
+        if (/^java\/lang\/String(Builder|Buffer)\.append\(C\)/.test(call) && typeof constant === 'number') pieces.push(String.fromCharCode(constant & 0xffff));
+        else if (/^java\/lang\/String(Builder|Buffer)\.append\(Ljava\/lang\/String;\)/.test(call) && typeof constant === 'string') pieces.push(constant);
+        else join();
+        constant = null;
+      } else if (op >= 172 && op <= 186) constant = null;
       if (op === 170 || op === 171) {
         let p = at + 1;
         p += (4 - ((p - start) % 4)) % 4;
@@ -302,27 +345,44 @@
       else at += 1 + OPERANDS[op];
     }
     finish();
+    join();
   }
 
   // ---------------------------------------------------------------- hidden text
 
-  const TELLING = /https?:\/\/[\w.-]+|discord(app)?\.com|api\/webhooks|api\.telegram\.org|java\.net\.URL|URLClassLoader|java\.lang\.(Runtime|ProcessBuilder)|powershell|cmd\.exe|CurrentVersion\\Run|leveldb|Login Data/i;
+  const TELLING = /https?:\/\/[\w.-]+|discord(app)?\.com|api\/webhooks|api\.telegram\.org|java\.net\.URL|URLClassLoader|java\.lang\.(Runtime|ProcessBuilder)|powershell|cmd\.exe|CurrentVersion\\Run|leveldb|Login Data|net\.minecraft\.(class_320|client\.(User|util\.Session))|\bmethod_167[45]\b/i;
   const printable = (text) => /^[\x09\x0a\x0d\x20-\x7e]+$/.test(text);
 
-  function decodeArray(values) {
-    const codes = Array.from(values, (v) => (v ?? 0) & 0xffff);
-    const text = String.fromCharCode(...codes);
-    if (printable(text) && TELLING.test(text)) return text;
-    if (codes.length < 8) return null;
-    for (let key = 1; key < 256; key++) {
-      const tried = String.fromCharCode(...codes.map((c) => (c ^ key) & 0xff));
-      if (printable(tried) && TELLING.test(tried)) return tried;
+  // Undoes simple ciphers: XOR with one key, a fixed shift, and XOR with a key that grows by one per letter.
+  const CIPHERS = [(c, key) => c ^ key, (c, key) => c + key, (c, key, i) => c ^ (key + i)];
+  function decipher(codes) {
+    if (codes.length < 8 || codes.length > 4096) return null;
+    for (const cipher of CIPHERS) {
+      for (let key = 0; key < 256; key++) {
+        let text = '';
+        for (let i = 0; i < codes.length; i++) {
+          const c = cipher(codes[i], key, i) & 0xff;
+          if (c > 126 || (c < 32 && c !== 9 && c !== 10 && c !== 13)) { text = ''; break; }
+          text += String.fromCharCode(c);
+        }
+        if (text && TELLING.test(text)) return text;
+      }
     }
     return null;
   }
 
+  function decodeArray(values) {
+    const codes = Array.from(values, (v) => (v ?? 0) & 0xffff);
+    return decipher(codes);
+  }
+
   function decodeString(text) {
     if (text.length < 8 || text.length > 20000) return null;
+    // Plain text never needs this, and trying every key on it would be slow.
+    if (/[\x00-\x08\x0e-\x1f\x7f-\xff]/.test(text) && !/[^\x00-\xff]/.test(text)) {
+      const plain = decipher(Array.from(text, (c) => c.charCodeAt(0)));
+      if (plain && !TELLING.test(text)) return plain;
+    }
     if (/^[A-Za-z0-9+/_-]{12,}={0,2}$/.test(text)) {
       try {
         const plain = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
@@ -344,6 +404,10 @@
   // Fabric intermediary, Forge SRG (old and new) and Mojang names of the access token getter.
   const TOKEN = /^net\/minecraft\/(class_320\.(method_1674|method_1675|field_1983)|client\/User\.(getAccessToken|getSessionId|m_92547_)|(client\/)?util\/Session\.(getToken|getAccessToken|getSessionId|func_148254_d|func_111286_b))$/;
 
+  const TOKEN_NAME = /^(method_1674|method_1675|field_1983|func_148254_d|func_111286_b|m_92547_)$/;
+  const SESSION_CLASS = /^(L?net[./]minecraft[./](class_320|client[./]User|(client[./])?util[./]Session);?)$/;
+  const REFLECTION = /^java\/lang\/(Class\.get(Declared)?(Method|Field)s?|reflect\/(Method\.invoke|Field\.get)|invoke\/MethodHandles\$Lookup\.find\w+)$/;
+
   const IP_URL = /https?:\/\/(\d{1,3}(?:\.\d{1,3}){3})(?=[:/]|$)/;
   const PRIVATE_IP = /^(0\.|10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/;
   const BROWSER = [/\bLogin Data\b/, /\bcookies\.sqlite\b/, /\blogins\.json\b/, /\bkey4\.db\b/, /\bLocal State\b/, /\bWeb Data\b/, /Network[\\/]+Cookies\b/];
@@ -362,6 +426,13 @@
       const text = decodeArray(values);
       if (text) { add('hidden-text', text); texts.push(text); }
     }
+    for (const pieces of parsed.built) {
+      const text = pieces.join('');
+      if (!TELLING.test(text) || pieces.some((p) => TELLING.test(p))) continue;
+      // Joining a few words is normal. Joining single letters is not.
+      if (pieces.length >= 6 && text.length / pieces.length <= 2) add('hidden-text', text);
+      texts.push(text);
+    }
     for (const string of parsed.strings) {
       const text = decodeString(string);
       if (text) { add('hidden-text', text); texts.push(text); }
@@ -370,12 +441,15 @@
     const network = parsed.refs.find((r) => NETWORK.test(r));
     const runs = parsed.refs.find((r) => RUNS.test(r));
     const loads = parsed.refs.find((r) => LOADS.test(r));
-    const token = parsed.refs.find((r) => TOKEN.test(r));
+    const direct = parsed.refs.find((r) => TOKEN.test(r));
+    const lookup = !direct && parsed.refs.some((r) => REFLECTION.test(r))
+      && (texts.find((t) => TOKEN_NAME.test(t)) ?? (texts.some((t) => SESSION_CLASS.test(t)) && texts.find((t) => /^(getAccessToken|getSessionId|accessToken)$/.test(t))));
+    const token = direct ?? (lookup || undefined);
 
     if (network) report.network ??= { path, evidence: network };
     if (runs) add('runs-programs', runs);
     if (loads) add('loads-code', loads);
-    if (token) { report.token ??= { path, evidence: token }; add('session-token', token); }
+    if (token) { report.token ??= { path, evidence: token }; add(direct ? 'session-token' : 'session-token-reflection', token); }
     // Addresses help people judge a finding. They never lower its level, because a stealer could add a trusted one as a decoy.
     const hosts = [...new Set(texts.flatMap((t) => Array.from(t.matchAll(/https?:\/\/([\w.-]+)/gi), (m) => m[1].toLowerCase())))];
     const seen = hosts.length ? ` [${hosts.slice(0, 3).join(', ')}${hosts.length > 3 ? ', …' : ''}]` : '';
@@ -440,6 +514,23 @@
     return null;
   }
 
+  const ORDINARY = /\.(png|jpe?g|gif|webp|ico|svg|ogg|wav|mp3|ttf|otf|txt|md|json5?|lang|mcmeta|properties|toml|ya?ml|cfg|conf|xml|html?|css|csv|nbt|[fv]sh|glsl|obj|mtl)$/i;
+  const NATIVE = /\.(dll|so|dylib|jnilib)$/i;
+
+  function identify(head) {
+    if (head.length < 8) return null;
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const magic = view.getUint32(0);
+    // macOS programs share this number, but have a small value where Java keeps its version.
+    if (magic === 0xcafebabe && view.getUint16(6) >= 45) return 'class';
+    if (magic === 0x504b0304) return 'zip';
+    if (view.getUint16(0) === 0x4d5a && head.length >= 64) {
+      const at = view.getUint32(60, true);
+      if (at + 4 <= head.length && view.getUint32(at) === 0x50450000) return 'program';
+    }
+    return null;
+  }
+
   async function walk(bytes, prefix, depth, budget, report) {
     const { view, entries } = listZip(bytes);
     let steps = 0;
@@ -455,8 +546,22 @@
       const isInfo = depth === 0 && /^(fabric\.mod\.json|quilt\.mod\.json|META-INF\/(neoforge\.)?mods\.toml)$/.test(name);
       const isScript = /\.(exe|scr|bat|cmd|ps1|vbs|msi)$/i.test(name);
       if (isScript) report.add('program-inside', path, name.split('/').pop());
-      if (!isClass && !isJar && !isInfo) continue;
       try {
+        if (!isClass && !isJar && !isInfo) {
+          const kind = identify(await peekEntry(bytes, view, entry));
+          const rule = ORDINARY.test(name) ? 'disguised-file' : 'unusual-code-file';
+          if (kind === 'program' && !isScript && !NATIVE.test(name)) report.add(rule, path, 'Windows program');
+          if (kind === 'class') {
+            report.add(rule, path, 'Java class');
+            const parsed = parseClass(await readEntry(bytes, view, entry, budget));
+            report.classes++;
+            inspectClass(path, parsed, report);
+          } else if (kind === 'zip') {
+            if (depth + 1 > LIMITS.depth) throw new Error('too many nested jars');
+            await walk(await readEntry(bytes, view, entry, budget), `${path}!/`, depth + 1, budget, report);
+          }
+          continue;
+        }
         const data = await readEntry(bytes, view, entry, budget);
         if (isInfo) report.mod ??= readModInfo(name, data);
         else if (isJar) {

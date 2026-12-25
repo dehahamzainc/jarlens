@@ -38,11 +38,15 @@ The exit code is 1 if any mod is rated high or critical, and 2 if the command co
 | Level | Examples |
 | --- | --- |
 | Critical | Session token use together with a webhook or bot address, searches for Discord login tokens |
-| High | Webhooks, browser password files, hidden addresses, network access and code loading in one class |
-| Medium | Session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, unreadable parts |
+| High | Webhooks, browser password files, hidden addresses, code disguised as a picture or text file, network access and code loading in one class |
+| Medium | Indirect session token lookups, session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, unreadable parts |
 | Low | Session token use alone, starting programs, loading extra code |
 
-It also opens jars inside jars and decodes text hidden with byte arrays, single-byte XOR, Base64 or reversed letters.
+It also opens jars inside jars, whatever their file name, and decodes text hidden with:
+
+- byte arrays, single letters joined together, Base64 or reversed letters
+- XOR with one key or a key that grows by one per letter
+- a fixed shift of each letter
 
 ## How it works
 
@@ -57,12 +61,12 @@ It also opens jars inside jars and decodes text hidden with byte arrays, single-
 
 ## False alarm check
 
-On 25 December 2026, JarLens scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
+On 25 December 2026, JarLens 0.2.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
 
 | Result | Mods |
 | --- | --- |
-| No findings | 15 |
-| Low | 2 |
+| No findings | 14 |
+| Low | 3 |
 | Medium | 2 |
 | High | 1 |
 
