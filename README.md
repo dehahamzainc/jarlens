@@ -4,6 +4,13 @@ Checks Minecraft mods for suspicious behavior **without running them**, and expl
 
 [Türkçe](#türkçe)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/en-dark.png">
+  <img src="docs/en-light.png" width="640" alt="JarLens rates a sample file Critical and lists each finding with its reason and location">
+</picture>
+
+*The file in the screenshot is a harmless sample made for testing.*
+
 Fake mods can steal Minecraft sessions, Discord accounts and browser passwords. JarLens looks inside `.jar` files and shows what a mod is able to do and where in the mod it found it.
 
 - **Nothing to install.** Open `index.html` in a browser and drop your mods on the page.
@@ -63,6 +70,10 @@ Open an issue for false alarms and missed behavior. Include the mod's name, vers
 ## Türkçe
 
 JarLens, Minecraft modlarını **çalıştırmadan** inceler ve şüpheli noktaları nedenleriyle gösterir.
+
+<img src="docs/tr-dark.png" width="640" alt="JarLens örnek bir dosyayı Kritik olarak işaretliyor ve bulguları nedenleriyle listeliyor">
+
+*Görüntüdeki dosya, test için yapılmış zararsız bir örnektir.*
 
 1. Bu repoyu indir ve `index.html` dosyasını tarayıcıda aç.
 2. `.jar` dosyalarını sayfaya bırak.
