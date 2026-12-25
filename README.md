@@ -55,6 +55,24 @@ It also opens jars inside jars and decodes text hidden with byte arrays, single-
 - Launcher, library and account mods can trigger findings for good reasons.
 - The rules have been tested on harmless samples, not on real malware.
 
+## False alarm check
+
+On 25 December 2026, JarLens scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
+
+| Result | Mods |
+| --- | --- |
+| No findings | 15 |
+| Low | 2 |
+| Medium | 2 |
+| High | 1 |
+
+The high and medium results were checked by hand and had an ordinary explanation:
+
+- **Entity Texture Features** (high) sends the session token to Minecraft's official service to change the player's skin.
+- **Xaero's Minimap** and **Xaero's World Map** (medium) share an updater that downloads and starts a program.
+
+These results are not a statement that any of the mods is safe or unsafe.
+
 ## Tests
 
 The tests need Node.js and a JDK (17 or later). They compile the harmless samples in `test/samples` and never run them.

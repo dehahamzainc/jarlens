@@ -32,8 +32,8 @@
     },
     'session-token-network-class': {
       level: 'high',
-      en: ['Session token and network access in the same class', 'One class reads your session token and also uses the network. Check why it needs both.'],
-      tr: ['Oturum anahtarı ve internet erişimi aynı sınıfta', 'Aynı sınıf hem oturum anahtarını okuyor hem de internete bağlanıyor. İkisine neden ihtiyaç duyduğunu araştır.'],
+      en: ['Session token and network access in the same class', 'One class reads your session token and also uses the network. Addresses seen in the class are in brackets, but others may be hidden.'],
+      tr: ['Oturum anahtarı ve internet erişimi aynı sınıfta', 'Aynı sınıf hem oturum anahtarını okuyor hem de internete bağlanıyor. Sınıfta görülen adresler köşeli parantez içinde, ama gizlenmiş başka adresler olabilir.'],
     },
     'session-token-network-jar': {
       level: 'medium',
@@ -353,7 +353,7 @@
     .replace(/(api\/webhooks\/\d{1,6})[\w/-]*/gi, '$1…')
     .replace(/(api\.telegram\.org\/bot\d{0,4})[\w:-]*/gi, '$1…')
     .replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .slice(0, 160);
+    .slice(0, 240);
 
   function inspectClass(path, parsed, report) {
     const add = (rule, evidence) => report.add(rule, path, evidence);
@@ -376,9 +376,12 @@
     if (runs) add('runs-programs', runs);
     if (loads) add('loads-code', loads);
     if (token) { report.token ??= { path, evidence: token }; add('session-token', token); }
-    if (token && network) add('session-token-network-class', `${token} + ${network}`);
-    if (runs && network) add('download-and-run', `${network} + ${runs}`);
-    if (loads && network) add('remote-code', `${network} + ${loads}`);
+    // Addresses help people judge a finding. They never lower its level, because a stealer could add a trusted one as a decoy.
+    const hosts = [...new Set(texts.flatMap((t) => Array.from(t.matchAll(/https?:\/\/([\w.-]+)/gi), (m) => m[1].toLowerCase())))];
+    const seen = hosts.length ? ` [${hosts.slice(0, 3).join(', ')}${hosts.length > 3 ? ', …' : ''}]` : '';
+    if (token && network) add('session-token-network-class', `${token} + ${network}${seen}`);
+    if (runs && network) add('download-and-run', `${network} + ${runs}${seen}`);
+    if (loads && network) add('remote-code', `${network} + ${loads}${seen}`);
     if (parsed.refs.includes('java/awt/Robot.createScreenCapture')) add('screen-capture', 'java/awt/Robot.createScreenCapture');
 
     for (const text of texts) {

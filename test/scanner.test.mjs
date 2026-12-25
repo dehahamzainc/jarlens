@@ -76,6 +76,13 @@ test('token use is low alone, medium with network elsewhere, high in the same cl
   assert.equal((await run(cls('TokenAndNetwork'))).level, 'high');
 });
 
+test('addresses in the class are shown but do not lower the level', async () => {
+  const result = await run(cls('TokenAndNetwork'));
+  const finding = result.findings.find((f) => f.rule === 'session-token-network-class');
+  assert.equal(finding.level, 'high');
+  assert.match(finding.places[0].evidence, / \[example\.invalid\]$/);
+});
+
 test('token use with a webhook is critical and the webhook secret is not shown', async () => {
   const result = await run(cls('TokenOnly'), cls('Webhook'));
   assert.equal(result.level, 'critical');
