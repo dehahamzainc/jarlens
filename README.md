@@ -42,8 +42,8 @@ The exit code is 1 if any mod is rated high or critical, and 2 if the command co
 | Level | Examples |
 | --- | --- |
 | Critical | Session token use together with a webhook or bot address, searches for Discord login tokens |
-| High | Webhooks, browser password files, hidden addresses, code disguised as a picture or text file, network access and code loading in one class |
-| Medium | Indirect session token lookups, session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, unreadable parts |
+| High | Webhooks, browser password files, hidden addresses, code disguised as a picture or text file, searches for analysis tools, network access and code loading in one class |
+| Medium | Indirect session token lookups, session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, connections that accept any certificate, address lookups over the web, unreadable parts |
 | Low | Session token use alone, starting programs, loading extra code |
 
 It also opens jars inside jars, whatever their file name, and decodes text hidden with:
@@ -52,6 +52,7 @@ It also opens jars inside jars, whatever their file name, and decodes text hidde
 - XOR with one key or a key that grows by one per letter
 - a fixed shift of each letter
 - XOR with a word kept in the same class
+- simple sums for each letter, also when the text is split into parts
 
 It also checks text files inside the mod for webhook and Telegram bot addresses, and finds some classes that are used by name instead of directly.
 
@@ -68,7 +69,7 @@ It also checks text files inside the mod for webhook and Telegram bot addresses,
 
 ## False alarm check
 
-On 26 December 2026, JarLens 0.3.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
+On 26 December 2026, JarLens 0.4.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
 
 | Result | Mods |
 | --- | --- |
@@ -83,6 +84,16 @@ The high and medium results were checked by hand and had an ordinary explanation
 - **Xaero's Minimap** and **Xaero's World Map** (medium) share an updater that downloads and starts a program.
 
 These results are not a statement that any of the mods is safe or unsafe.
+
+The rules are made for mods. Server plugins load code and use webhooks more often, so expect more findings there.
+
+## Malware reports used
+
+Some rules follow methods described in public reports. They were tested with harmless samples that copy the method, not with the malware itself.
+
+- [SonicWall: fake mod that uses the Polygon blockchain](https://www.sonicwall.com/blog/fake-minecraft-mod-uses-the-polygon-blockchain-to-deliver-a-python-infostealer) (2026)
+- [Check Point Research: Stargazers Ghost Network](https://research.checkpoint.com/2025/minecraft-mod-malware-stargazers/) (2025)
+- [What we know about fractureiser](https://hackmd.io/@jaskarth4/B1gaTOaU2) (2023)
 
 ## Tests
 

@@ -104,6 +104,14 @@ test('shifted, rolling XOR, encrypted text and single letters are decoded', asyn
   for (const place of hidden.places) assert.equal(place.evidence, 'http://example.invalid');
 });
 
+test('player skins are not hidden text, but other addresses next to them are', async () => {
+  const skin = (extra) => Buffer.from(`{"textures":{"SKIN":{"url":"http://textures.minecraft.net/texture/00"}}${extra}}`).toString('base64');
+  const jar = (value) => [['demo/Skin.class', textClass(value)]];
+  assert.deepEqual((await run(...jar(skin('')))).rules, []);
+  assert.deepEqual((await run(...jar(skin(',"a":"http://example.invalid"')))).rules, ['hidden-text']);
+  assert.deepEqual((await run(...jar(skin(',"a":"http://textures.minecraft.net.example.invalid/"')))).rules, ['hidden-text']);
+});
+
 test('joining a few words is not treated as hiding', async () => {
   assert.deepEqual((await run(cls('JoinedWords'))).rules, []);
 });
@@ -230,4 +238,46 @@ test('zip64 jars are read', async () => {
 test('a false encryption mark is reported and the class is still scanned', async () => {
   const result = await scan('test.jar', zip([cls('Webhook')], { flags: 1 }));
   assert.deepEqual(result.findings.map((f) => f.rule).sort(), ['discord-webhook', 'unreadable']);
+});
+
+// Writes a class that only holds one text.
+function textClass(value) {
+  const u2 = (...values) => Buffer.from(values.flatMap((v) => [v >> 8, v & 255]));
+  const text = (t) => Buffer.concat([Buffer.from([1]), u2(t.length), Buffer.from(t)]);
+  return Buffer.concat([Buffer.from('cafebabe', 'hex'), u2(0, 52, 7), text('demo/Skin'), Buffer.from([7, 0, 1]), text('java/lang/Object'),
+    Buffer.from([7, 0, 3]), text(value), Buffer.from([8, 0, 5]), u2(0x21, 2, 4, 0, 0, 0, 0)]);
+}
+
+// Writes a class with one method by hand, because javac works out constant sums itself.
+function rawClass(method, code) {
+  const text = (value) => { const b = Buffer.from(value); return Buffer.concat([Buffer.from([1, 0, b.length]), b]); };
+  const u2 = (...values) => Buffer.from(values.flatMap((v) => [v >> 8, v & 255]));
+  const u4 = (value) => { const b = Buffer.alloc(4); b.writeUInt32BE(value); return b; };
+  const pool = [text('demo/Raw'), Buffer.from([7, 0, 1]), text('java/lang/Object'), Buffer.from([7, 0, 3]), text(method), text('()V'), text('Code')];
+  const body = Buffer.concat([u2(8, 0), u4(code.length), Buffer.from(code), u2(0, 0)]);
+  return ['demo/Raw.class', Buffer.concat([u4(0xcafebabe), u2(0, 52, pool.length + 1), ...pool, u2(0x21, 2, 4, 0, 0, 1),
+    u2(9, 5, 6, 1, 7), u4(body.length), body, u2(0)])];
+}
+
+test('letters made with arithmetic and split text are decoded', async () => {
+  const hidden = (await run(cls('HiddenMath'))).findings.find((f) => f.rule === 'hidden-text');
+  assert.deepEqual(hidden?.places.map((place) => place.evidence), ['http://example.invalid', 'https://example.invalid']);
+});
+
+test('letters made from two constants are decoded', async () => {
+  const address = 'http://example.invalid';
+  const code = [16, address.length, 188, 5];
+  [...address].forEach((c, i) => code.push(89, 16, i, 16, c.charCodeAt(0) ^ (i + 7), 16, i + 7, 130, 146, 85));
+  const hidden = (await run(rawClass('letters', [...code, 87, 177]))).findings.find((f) => f.rule === 'hidden-text');
+  assert.equal(hidden?.places[0].evidence, address);
+});
+
+test('traits from published malware reports are found', async () => {
+  assert.deepEqual((await run(cls('AnalysisCheck'))).rules, ['analysis-check']);
+  assert.deepEqual((await run(cls('TrustEveryone'))).rules, ['tls-check-off']);
+  assert.deepEqual((await run(cls('TrustChecked'))).rules, []);
+  assert.deepEqual((await run(cls('HiddenDns'))).rules, ['hidden-dns']);
+  assert.deepEqual((await run(cls('TlsSocket'))).rules, ['session-token', 'session-token-network-class']);
+  assert.deepEqual((await run(rawClass('_0123456789abcdef0123456789abcdef', [177]))).rules, ['fractureiser-name']);
+  assert.deepEqual((await run(rawClass('_short', [177]))).rules, []);
 });

@@ -111,6 +111,26 @@
       en: ['Reads data from a blockchain', 'Some malware keeps its server address on a blockchain. This is unusual in a mod.'],
       tr: ['Blok zincirinden veri okuyor', 'Bazı zararlılar sunucu adresini blok zincirinde saklar. Bir modda alışılmadık bir durumdur.'],
     },
+    'analysis-check': {
+      level: 'high',
+      en: ['Looks for analysis tools', 'The mod names tools that security researchers use. Malware often stops when it finds them, so that it is not noticed.'],
+      tr: ['Analiz araçlarını arıyor', 'Modda güvenlik araştırmacılarının kullandığı araçların adları var. Zararlılar fark edilmemek için bunları bulunca sık sık durur.'],
+    },
+    'tls-check-off': {
+      level: 'medium',
+      en: ['Accepts any secure connection', 'The mod turns off the check that shows whether it is talking to the right server.'],
+      tr: ['Her güvenli bağlantıyı kabul ediyor', 'Mod, doğru sunucuyla konuşup konuşmadığını gösteren kontrolü kapatıyor.'],
+    },
+    'hidden-dns': {
+      level: 'medium',
+      en: ['Looks up addresses in an unusual way', 'The mod can ask for internet addresses over a web connection. This can get around network filters, and mods rarely need it.'],
+      tr: ['Adresleri alışılmadık yoldan soruyor', 'Mod internet adreslerini web bağlantısı üzerinden sorabiliyor. Bu, ağ filtrelerini aşabilir ve modların buna nadiren ihtiyacı olur.'],
+    },
+    'fractureiser-name': {
+      level: 'high',
+      en: ['Method name like the fractureiser malware', 'In 2023, fractureiser added methods with names like this to infected mods.'],
+      tr: ['fractureiser zararlısındaki gibi bir metot adı', '2023 yılında fractureiser, bulaştığı modlara böyle adlı metotlar ekliyordu.'],
+    },
     'screen-capture': {
       level: 'medium',
       en: ['Can capture the whole screen', 'The mod can take pictures of your screen, not only of the game.'],
@@ -318,19 +338,26 @@
     const arrays = [];
     const built = [];
     let damaged = false;
+    const parent = pool[pool[view.getUint16(at + 4)]?.a];
     at += 6;
+    const parents = [parent];
+    for (let i = 0; i < view.getUint16(at); i++) parents.push(pool[pool[view.getUint16(at + 2 + i * 2)]?.a]);
+    const methods = [];
     at += 2 + view.getUint16(at) * 2;
     for (let kind = 0; kind < 2; kind++) {
       const members = view.getUint16(at);
       at += 2;
       for (let m = 0; m < members; m++) {
         const attributes = view.getUint16(at + 6);
+        const method = { name: pool[view.getUint16(at + 2)], type: pool[view.getUint16(at + 4)], first: -1 };
+        if (kind === 1) methods.push(method);
         at += 8;
         for (let a = 0; a < attributes; a++) {
           const name = pool[view.getUint16(at)];
           const length = view.getUint32(at + 2);
           if (kind === 1 && name === 'Code') {
             const code = at + 14;
+            method.first = bytes[code];
             try {
               readCode(bytes, view, pool, code, code + view.getUint32(at + 10), arrays, built);
             } catch { damaged = true; }
@@ -339,21 +366,31 @@
         }
       }
     }
-    return { strings, refs, arrays, built, damaged };
+    return { strings, refs, arrays, built, damaged, parents, methods };
   }
+
+  const MATH = {
+    96: (a, b) => (a + b) | 0, 100: (a, b) => (a - b) | 0, 104: Math.imul, 120: (a, b) => a << b, 122: (a, b) => a >> b,
+    124: (a, b) => (a >>> b) | 0, 126: (a, b) => a & b, 128: (a, b) => a | b, 130: (a, b) => a ^ b,
+  };
+  const CASTS = { 116: (a) => -a | 0, 145: (a) => (a << 24) >> 24, 146: (a) => a & 0xffff, 147: (a) => (a << 16) >> 16 };
 
   // Finds number and char arrays filled with constants, and text joined from constant pieces.
   function readCode(bytes, view, pool, start, end, out, built) {
     let pieces = [];
-    let constant = null;
+    const all = [];
+    let builders = 0;
     const join = () => {
       if (pieces.length > 1) built.push(pieces);
+      if (pieces.length) { all.push(...pieces); builders++; }
       pieces = [];
     };
     let current = null;
-    let previous = 0;
-    let last = 0;
-    const push = (value) => { previous = last; last = value; constant = value; };
+    // Works out sums of constants, because letters are often stored as two numbers. Anything else clears the stack.
+    let stack = [];
+    const locals = [];
+    const push = (value) => { stack.push(value); };
+    const number = () => { const value = stack.pop(); return typeof value === 'number' ? value : undefined; };
     const finish = () => { if (current && current.length >= 4) out.push(current); current = null; };
     let at = start;
     while (at < end) {
@@ -365,21 +402,39 @@
       else if (op === 18 || op === 19) {
         const item = pool[op === 18 ? bytes[at + 1] : view.getUint16(at + 1)];
         if (item?.tag === 3) push(item.value);
-        else constant = item?.tag === 8 ? pool[item.a] : null;
+        else push(item?.tag === 8 ? pool[item.a] : undefined);
       } else if (op === 188) {
         finish();
+        stack = [];
         if ([5, 8, 9, 10].includes(bytes[at + 1])) current = [];
-      } else if ((op === 79 || (op >= 84 && op <= 86)) && current && previous >= 0 && previous < 8192) {
-        current[previous] = last;
-      } else if (op === 182) {
+      } else if (op === 79 || (op >= 84 && op <= 86)) {
+        const value = number();
+        const index = number();
+        if (current && value !== undefined && index >= 0 && index < 8192) current[index] = value;
+        stack = [];
+      } else if (MATH[op]) {
+        const right = number();
+        const left = number();
+        push(left === undefined || right === undefined ? undefined : MATH[op](left, right));
+      } else if (CASTS[op]) {
+        const value = number();
+        push(value === undefined ? undefined : CASTS[op](value));
+      } else if (op === 21 || (op >= 26 && op <= 29)) push(locals[op === 21 ? bytes[at + 1] : op - 26]);
+      else if (op === 54 || (op >= 59 && op <= 62)) {
+        locals[op === 54 ? bytes[at + 1] : op - 59] = number();
+        stack = [];
+      } else if (op === 132) locals[bytes[at + 1]] = undefined;
+      else if (op === 89) push(stack.at(-1));
+      else if (op === 182) {
         const ref = pool[view.getUint16(at + 1)];
         const type = pool[ref?.b];
+        const constant = stack.pop();
         const call = `${pool[pool[ref?.a]?.a]}.${pool[type?.a]}${pool[type?.b]}`;
         if (/^java\/lang\/String(Builder|Buffer)\.append\(C\)/.test(call) && typeof constant === 'number') pieces.push(String.fromCharCode(constant & 0xffff));
         else if (/^java\/lang\/String(Builder|Buffer)\.append\(Ljava\/lang\/String;\)/.test(call) && typeof constant === 'string') pieces.push(constant);
         else join();
-        constant = null;
-      } else if (op >= 172 && op <= 186) constant = null;
+        stack = [];
+      } else if (op !== 0) stack = [];
       if (op === 170 || op === 171) {
         let p = at + 1;
         p += (4 - ((p - start) % 4)) % 4;
@@ -393,11 +448,13 @@
     }
     finish();
     join();
+    // Text can also be split over several builders.
+    if (builders > 1) built.push(Object.assign(all, { whole: true }));
   }
 
   // ---------------------------------------------------------------- hidden text
 
-  const TELLING = /https?:\/\/[\w.-]+|discord(app)?\.com|api\/webhooks|api\.telegram\.org|java\.net\.URL|URLClassLoader|java\.lang\.(Runtime|ProcessBuilder)|powershell|cmd\.exe|CurrentVersion\\Run|leveldb|Login Data|net\.minecraft\.(class_320|client\.(User|util\.Session))|\bmethod_167[45]\b/i;
+  const TELLING = /https?:\/\/[\w.-]+|discord(app)?\.com|api\/webhooks|api\.telegram\.org|java\.net\.URL|URLClassLoader|java\.lang\.(Runtime|ProcessBuilder)|powershell|cmd\.exe|CurrentVersion\\Run|leveldb|Login Data|net\.minecraft\.(class_320|client\.(User|util\.Session))|\bmethod_167[45]\b|getAccessToken|\beth_call\b|dns-(query|message)|wireshark|vboxservice/i;
   const printable = (text) => /^[\x09\x0a\x0d\x20-\x7e]+$/.test(text);
 
   // Undoes simple ciphers: XOR with one key, a fixed shift, and XOR with a key that grows by one per letter.
@@ -455,7 +512,7 @@
 
   // ---------------------------------------------------------------- facts
 
-  const NETWORK = /^(java\/net\/(URL\.(openConnection|openStream)|HttpURLConnection\.|URLConnection\.|Socket\.<init>|http\/HttpClient\.)|javax\/net\/ssl\/HttpsURLConnection\.|okhttp3\/OkHttpClient\.|org\/apache\/http\/(impl\/)?client\/)/;
+  const NETWORK = /^(java\/net\/(URL\.(openConnection|openStream)|HttpURLConnection\.|URLConnection\.|Socket\.<init>|http\/HttpClient\.)|javax\/net\/ssl\/(HttpsURLConnection\.|SSLSocketFactory\.createSocket)|java\/nio\/channels\/SocketChannel\.(open|connect)|okhttp3\/OkHttpClient\.|org\/apache\/http\/(impl\/)?client\/)/;
   const RUNS = /^java\/lang\/(Runtime\.exec|ProcessBuilder\.start)$/;
   const LOADS = /^(java\/net\/URLClassLoader\.(<init>|newInstance)|java\/lang\/ClassLoader\.defineClass|java\/lang\/invoke\/MethodHandles\$Lookup\.define(Hidden)?Class)$/;
   // Fabric intermediary, Forge SRG (old and new) and Mojang names of the access token getter.
@@ -464,6 +521,8 @@
   const TOKEN_NAME = /^(method_1674|method_1675|field_1983|func_148254_d|func_111286_b|m_92547_)$/;
   const SESSION_CLASS = /^(L?net[./]minecraft[./](class_320|client[./]User|(client[./])?util[./]Session);?)$/;
   const REFLECTION = /^java\/lang\/(Class\.get(Declared)?(Method|Field)s?|reflect\/(Method\.invoke|Field\.get)|invoke\/MethodHandles\$Lookup\.find\w+)$/;
+
+  const TOOLS = /\b(wireshark|tcpview|fiddler|httpdebugger(?:ui|svc)|processhacker|x64dbg|ollydbg|vbox(?:tray|service)|vmtoolsd|vmusrvc|vmsrvc|prl_(?:cc|tools))\b/gi;
 
   const IP_URL = /https?:\/\/(\d{1,3}(?:\.\d{1,3}){3})(?=[:/]|$)/;
   const PRIVATE_IP = /^(0\.|10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/;
@@ -498,7 +557,11 @@
       if (text) { add('hidden-text', text); texts.push(text); }
     }
     for (const pieces of parsed.built) {
-      const text = pieces.join('');
+      let text = pieces.join('');
+      if (pieces.whole) {
+        if (texts.some((t) => t.length >= 8 && text.includes(t) && TELLING.test(t))) continue;
+        text = /[\x21-\x7e]*/.exec(text.slice(Math.max(0, text.search(TELLING))))[0];
+      }
       if (!TELLING.test(text) || pieces.some((p) => TELLING.test(p))) continue;
       // Joining a few words is normal. Joining single letters is not.
       if (pieces.length >= 6 && text.length / pieces.length <= 2) add('hidden-text', text);
@@ -506,7 +569,10 @@
     }
     for (const string of parsed.strings) {
       const text = decodeString(string, keys);
-      if (text) { add('hidden-text', text); texts.push(text); }
+      if (!text) continue;
+      // Minecraft itself stores player skins as Base64 with an address on its own server.
+      if (TELLING.test(text.replace(/https?:\/\/textures\.minecraft\.net\//g, ''))) add('hidden-text', text);
+      texts.push(text);
     }
 
     // A class can also be used by its name, without a direct reference.
@@ -535,7 +601,16 @@
     if (loads && network) add('remote-code', `${network} + ${loads}${seen}`);
     if (parsed.refs.includes('java/awt/Robot.createScreenCapture')) add('screen-capture', 'java/awt/Robot.createScreenCapture');
 
+    const tools = new Set(texts.flatMap((t) => Array.from(t.matchAll(TOOLS), (m) => m[1].toLowerCase())));
+    if (tools.size >= 2) add('analysis-check', [...tools].join(', '));
+    // A method that starts with "return" checks nothing.
+    if (parsed.parents.some((p) => /^javax\/net\/ssl\/X509(Extended)?TrustManager$/.test(p))
+      && parsed.methods.some((m) => m.name === 'checkServerTrusted' && m.first === 177)) add('tls-check-off', 'checkServerTrusted');
+    const infected = parsed.methods.find((m) => /^_[0-9a-f]{32}$/.test(m.name) && m.type === '()V');
+    if (infected) add('fractureiser-name', infected.name);
+
     for (const text of texts) {
+      if (/application\/dns-(message|json)|\/dns-query\b/i.test(text)) add('hidden-dns', text);
       inspectAddresses(path, text, report);
       if (/dQw4w9WgXcQ:|discord\w*[\\/]+Local Storage[\\/]+leveldb/i.test(text)) add('discord-token', text);
       if (/launcher_accounts(_microsoft_store)?\.json|microsoft_accounts\.json/i.test(text)) add('launcher-accounts', text);
