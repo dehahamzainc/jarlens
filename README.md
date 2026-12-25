@@ -17,7 +17,7 @@ Checks Minecraft mods for suspicious behavior **without running them**, and expl
 
 Fake mods can steal Minecraft sessions, Discord accounts and browser passwords. JarLens looks inside `.jar` files and shows what a mod is able to do and where in the mod it found it.
 
-- **Nothing to install.** Open `index.html` in a browser and drop your mods on the page.
+- **Nothing to install.** Open [the JarLens page](https://dehahamzainc.github.io/jarlens/) and drop your mods on it.
 - **Private.** Files stay on your computer. The page's security policy blocks it from sending data.
 - **Small enough to read.** It uses no third-party packages.
 
@@ -25,7 +25,7 @@ Fake mods can steal Minecraft sessions, Discord accounts and browser passwords. 
 
 ## Use
 
-**Browser:** download this repository, open `index.html` and choose your `.jar` files. You need a recent version of Chrome, Edge, Firefox or Safari.
+**Browser:** open https://dehahamzainc.github.io/jarlens/ and choose your `.jar` files. To use it offline, download this repository and open `index.html`. You need a recent version of Chrome, Edge, Firefox or Safari.
 
 **Command line:** needs Node.js 22.2 or later.
 
@@ -119,7 +119,7 @@ JarLens, Minecraft modlarını **çalıştırmadan** inceler ve şüpheli noktal
 
 *Görüntüdeki dosya, test için yapılmış zararsız bir örnektir.*
 
-1. Bu repoyu indir ve `index.html` dosyasını tarayıcıda aç.
+1. https://dehahamzainc.github.io/jarlens/ adresini aç. İnternetsiz kullanmak için bu repoyu indirip `index.html` dosyasını aç.
 2. `.jar` dosyalarını sayfaya bırak.
 3. Bulguları oku. Dosyaların bilgisayarından çıkmaz.
 
