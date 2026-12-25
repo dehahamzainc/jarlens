@@ -7,6 +7,7 @@
     entryBytes: 64 * 1024 * 1024,
     totalBytes: 512 * 1024 * 1024,
     entries: 60000,
+    textBytes: 1024 * 1024,
     depth: 4,
   };
 
@@ -161,18 +162,51 @@
     return out;
   }
 
+  // A comment can contain a fake end record, so this accepts the same one as Java.
+  function findEnd(bytes, view) {
+    for (let i = bytes.length - 22; i >= 0 && i >= bytes.length - 22 - 65535; i--) {
+      if (view.getUint32(i, true) !== 0x06054b50) continue;
+      if (i + 22 + view.getUint16(i + 20, true) === bytes.length) return i;
+      const directory = i - view.getUint32(i + 12, true);
+      const first = directory - view.getUint32(i + 16, true);
+      if (first >= 0 && view.getUint32(directory, true) === 0x02014b50 && view.getUint32(first, true) === 0x04034b50) return i;
+    }
+    throw new Error('not a jar');
+  }
+
+  // Large files keep their real numbers in an extra field.
+  function readZip64(view, entry, at, end) {
+    while (at + 4 <= end) {
+      const next = at + 4 + view.getUint16(at + 2, true);
+      if (view.getUint16(at, true) === 1) {
+        at += 4;
+        for (const key of ['size', 'packed', 'offset']) {
+          if (entry[key] !== 0xffffffff || at + 8 > next) continue;
+          entry[key] = Number(view.getBigUint64(at, true));
+          at += 8;
+        }
+        return;
+      }
+      at = next;
+    }
+  }
+
   // Java reads the central directory, so this does too. Local headers are only used to find the data.
   function listZip(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let end = -1;
-    for (let i = bytes.length - 22; i >= 0 && i >= bytes.length - 22 - 65535; i--) {
-      if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    const big = (at) => Number(view.getBigUint64(at, true));
+    let end = findEnd(bytes, view);
+    let count = view.getUint16(end + 10, true);
+    let size = view.getUint32(end + 12, true);
+    let declared = view.getUint32(end + 16, true);
+    if ((count === 0xffff || size === 0xffffffff || declared === 0xffffffff)
+      && end >= 20 && view.getUint32(end - 20, true) === 0x07064b50) {
+      end = big(end - 12);
+      if (end + 56 > bytes.length || view.getUint32(end, true) !== 0x06064b50) throw new Error('damaged directory');
+      count = big(end + 32);
+      size = big(end + 40);
+      declared = big(end + 48);
     }
-    if (end < 0) throw new Error('not a jar');
-    const count = view.getUint16(end + 10, true);
-    const size = view.getUint32(end + 12, true);
-    const declared = view.getUint32(end + 16, true);
-    if (count === 0xffff || declared === 0xffffffff) throw new Error('zip64 is not supported');
     // Data may be placed in front of a zip. The directory always ends where the end record starts.
     const shift = end - size - declared;
     if (shift < 0) throw new Error('damaged directory');
@@ -180,14 +214,18 @@
     let at = declared + shift;
     while (at + 46 <= end && view.getUint32(at, true) === 0x02014b50) {
       const nameLength = view.getUint16(at + 28, true);
-      entries.push({
+      const entry = {
         flags: view.getUint16(at + 8, true),
         method: view.getUint16(at + 10, true),
         packed: view.getUint32(at + 20, true),
         size: view.getUint32(at + 24, true),
-        offset: view.getUint32(at + 42, true) + shift,
+        offset: view.getUint32(at + 42, true),
         name: utf8.decode(bytes.subarray(at + 46, at + 46 + nameLength)),
-      });
+      };
+      const extra = at + 46 + nameLength;
+      readZip64(view, entry, extra, extra + view.getUint16(at + 30, true));
+      entry.offset += shift;
+      entries.push(entry);
       if (entries.length > LIMITS.entries) throw new Error('too many files');
       at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
     }
@@ -200,14 +238,20 @@
     const { raw, stored } = locate(bytes, view, entry);
     if (stored || !raw.length) return raw;
     const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
-    const { value } = await reader.read();
+    let head = new Uint8Array();
+    while (head.length < 1024) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const joined = new Uint8Array(head.length + value.length);
+      joined.set(head);
+      joined.set(value, head.length);
+      head = joined;
+    }
     reader.cancel().catch(() => {});
-    return value ?? new Uint8Array();
+    return head;
   }
 
   function locate(bytes, view, entry) {
-    // Java ignores the encryption flag for class loading in some versions, so it is reported, not trusted.
-    if (entry.flags & 1) throw new Error('encrypted');
     if (view.getUint32(entry.offset, true) !== 0x04034b50) throw new Error('damaged header');
     const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
     if (start + entry.packed > bytes.length) throw new Error('damaged data');
@@ -273,6 +317,7 @@
 
     const arrays = [];
     const built = [];
+    let damaged = false;
     at += 6;
     at += 2 + view.getUint16(at) * 2;
     for (let kind = 0; kind < 2; kind++) {
@@ -286,16 +331,18 @@
           const length = view.getUint32(at + 2);
           if (kind === 1 && name === 'Code') {
             const code = at + 14;
-            readCode(bytes, view, pool, code, code + view.getUint32(at + 10), arrays, built);
+            try {
+              readCode(bytes, view, pool, code, code + view.getUint32(at + 10), arrays, built);
+            } catch { damaged = true; }
           }
           at += 6 + length;
         }
       }
     }
-    return { strings, refs, arrays, built };
+    return { strings, refs, arrays, built, damaged };
   }
 
-  // Finds byte and char arrays filled with constants, and text joined from constant pieces.
+  // Finds number and char arrays filled with constants, and text joined from constant pieces.
   function readCode(bytes, view, pool, start, end, out, built) {
     let pieces = [];
     let constant = null;
@@ -321,8 +368,8 @@
         else constant = item?.tag === 8 ? pool[item.a] : null;
       } else if (op === 188) {
         finish();
-        if (bytes[at + 1] === 8 || bytes[at + 1] === 5) current = [];
-      } else if ((op === 84 || op === 85) && current && previous >= 0 && previous < 8192) {
+        if ([5, 8, 9, 10].includes(bytes[at + 1])) current = [];
+      } else if ((op === 79 || (op >= 84 && op <= 86)) && current && previous >= 0 && previous < 8192) {
         current[previous] = last;
       } else if (op === 182) {
         const ref = pool[view.getUint16(at + 1)];
@@ -355,8 +402,18 @@
 
   // Undoes simple ciphers: XOR with one key, a fixed shift, and XOR with a key that grows by one per letter.
   const CIPHERS = [(c, key) => c ^ key, (c, key) => c + key, (c, key, i) => c ^ (key + i)];
-  function decipher(codes) {
+  // It also tries XOR with every short text in the same class, because the key is often kept next to the data.
+  function decipher(codes, keys) {
     if (codes.length < 8 || codes.length > 4096) return null;
+    for (const key of keys) {
+      let text = '';
+      for (let i = 0; i < codes.length; i++) {
+        const c = (codes[i] ^ key.charCodeAt(i % key.length)) & 0xff;
+        if (c > 126 || (c < 32 && c !== 9 && c !== 10 && c !== 13)) { text = ''; break; }
+        text += String.fromCharCode(c);
+      }
+      if (text && TELLING.test(text)) return text;
+    }
     for (const cipher of CIPHERS) {
       for (let key = 0; key < 256; key++) {
         let text = '';
@@ -371,16 +428,16 @@
     return null;
   }
 
-  function decodeArray(values) {
+  function decodeArray(values, keys) {
     const codes = Array.from(values, (v) => (v ?? 0) & 0xffff);
-    return decipher(codes);
+    return decipher(codes, keys);
   }
 
-  function decodeString(text) {
+  function decodeString(text, keys) {
     if (text.length < 8 || text.length > 20000) return null;
     // Plain text never needs this, and trying every key on it would be slow.
     if (/[\x00-\x08\x0e-\x1f\x7f-\xff]/.test(text) && !/[^\x00-\xff]/.test(text)) {
-      const plain = decipher(Array.from(text, (c) => c.charCodeAt(0)));
+      const plain = decipher(Array.from(text, (c) => c.charCodeAt(0)), keys);
       if (plain && !TELLING.test(text)) return plain;
     }
     if (/^[A-Za-z0-9+/_-]{12,}={0,2}$/.test(text)) {
@@ -419,11 +476,25 @@
     .replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .slice(0, 240);
 
+  function inspectAddresses(path, text, report) {
+    for (const [rule, pattern] of [
+      ['discord-webhook', /[\w:/.-]{0,40}discord(app)?\.com\/api\/(v\d+\/)?webhooks[\w/-]*/i],
+      ['telegram-bot', /[\w:/.-]{0,40}api\.telegram\.org\/bot[\w:/-]*/i],
+    ]) {
+      const evidence = pattern.exec(text)?.[0];
+      if (!evidence) continue;
+      report.exfil ??= { path, evidence };
+      report.add(rule, path, evidence);
+    }
+  }
+
   function inspectClass(path, parsed, report) {
     const add = (rule, evidence) => report.add(rule, path, evidence);
     const texts = [...parsed.strings];
+    if (parsed.damaged) add('unreadable', 'damaged code');
+    const keys = parsed.strings.filter((s) => s.length >= 2 && s.length <= 64).slice(0, 300);
     for (const values of parsed.arrays) {
-      const text = decodeArray(values);
+      const text = decodeArray(values, keys);
       if (text) { add('hidden-text', text); texts.push(text); }
     }
     for (const pieces of parsed.built) {
@@ -434,15 +505,21 @@
       texts.push(text);
     }
     for (const string of parsed.strings) {
-      const text = decodeString(string);
+      const text = decodeString(string, keys);
       if (text) { add('hidden-text', text); texts.push(text); }
     }
 
-    const network = parsed.refs.find((r) => NETWORK.test(r));
-    const runs = parsed.refs.find((r) => RUNS.test(r));
-    const loads = parsed.refs.find((r) => LOADS.test(r));
+    // A class can also be used by its name, without a direct reference.
+    const reflection = parsed.refs.find((r) => REFLECTION.test(r));
+    const named = (pattern) => {
+      const text = reflection && texts.find((t) => pattern.test(t));
+      return text ? `"${text}" + ${reflection}` : undefined;
+    };
+    const network = parsed.refs.find((r) => NETWORK.test(r)) ?? named(/^java[./]net[./](URL|HttpURLConnection|Socket|http[./]HttpClient)$/);
+    const runs = parsed.refs.find((r) => RUNS.test(r)) ?? named(/^java[./]lang[./](Runtime|ProcessBuilder)$/);
+    const loads = parsed.refs.find((r) => LOADS.test(r)) ?? named(/^java[./]net[./]URLClassLoader$/);
     const direct = parsed.refs.find((r) => TOKEN.test(r));
-    const lookup = !direct && parsed.refs.some((r) => REFLECTION.test(r))
+    const lookup = !direct && reflection
       && (texts.find((t) => TOKEN_NAME.test(t)) ?? (texts.some((t) => SESSION_CLASS.test(t)) && texts.find((t) => /^(getAccessToken|getSessionId|accessToken)$/.test(t))));
     const token = direct ?? (lookup || undefined);
 
@@ -459,8 +536,7 @@
     if (parsed.refs.includes('java/awt/Robot.createScreenCapture')) add('screen-capture', 'java/awt/Robot.createScreenCapture');
 
     for (const text of texts) {
-      if (/discord(app)?\.com\/api\/(v\d+\/)?webhooks/i.test(text)) { report.exfil ??= { path, evidence: text }; add('discord-webhook', text); }
-      if (/api\.telegram\.org\/bot/i.test(text)) { report.exfil ??= { path, evidence: text }; add('telegram-bot', text); }
+      inspectAddresses(path, text, report);
       if (/dQw4w9WgXcQ:|discord\w*[\\/]+Local Storage[\\/]+leveldb/i.test(text)) add('discord-token', text);
       if (/launcher_accounts(_microsoft_store)?\.json|microsoft_accounts\.json/i.test(text)) add('launcher-accounts', text);
       if (/CurrentVersion\\+Run\b|Start Menu[\\/]+Programs[\\/]+Startup|\bschtasks\b|Library\/LaunchAgents|\/etc\/systemd\/system|\.config\/systemd\/user/i.test(text)) add('persistence', text);
@@ -534,6 +610,8 @@
   async function walk(bytes, prefix, depth, budget, report) {
     const { view, entries } = listZip(bytes);
     let steps = 0;
+    // The encryption mark can be false, so it is reported and the file is still read.
+    for (const entry of entries) if (entry.flags & 1) report.add('unreadable', prefix + entry.name, 'marked as encrypted');
     for (const entry of entries) {
       // Let the page repaint during large scans.
       if (++steps % 200 === 0) await new Promise((resolve) => setTimeout(resolve));
@@ -548,7 +626,12 @@
       if (isScript) report.add('program-inside', path, name.split('/').pop());
       try {
         if (!isClass && !isJar && !isInfo) {
-          const kind = identify(await peekEntry(bytes, view, entry));
+          const head = await peekEntry(bytes, view, entry);
+          const kind = identify(head);
+          // An address can also be kept in a settings file. Files with zero bytes are not text.
+          if (!kind && head.length && !head.subarray(0, 1024).includes(0) && entry.packed <= LIMITS.textBytes) {
+            inspectAddresses(path, utf8.decode(await readEntry(bytes, view, entry, budget)), report);
+          }
           const rule = ORDINARY.test(name) ? 'disguised-file' : 'unusual-code-file';
           if (kind === 'program' && !isScript && !NATIVE.test(name)) report.add(rule, path, 'Windows program');
           if (kind === 'class') {
@@ -563,7 +646,10 @@
           continue;
         }
         const data = await readEntry(bytes, view, entry, budget);
-        if (isInfo) report.mod ??= readModInfo(name, data);
+        if (isInfo) {
+          report.mod ??= readModInfo(name, data);
+          inspectAddresses(path, utf8.decode(data), report);
+        }
         else if (isJar) {
           if (depth + 1 > LIMITS.depth) throw new Error('too many nested jars');
           await walk(data, `${path}!/`, depth + 1, budget, report);

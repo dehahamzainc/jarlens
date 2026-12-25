@@ -178,3 +178,56 @@ test('every rule has a known level and both languages', () => {
     for (const lang of ['en', 'tr']) assert.equal(rule[lang].filter(Boolean).length, 2, id);
   }
 });
+
+test('int arrays and text encrypted with a word in the class are decoded', async () => {
+  const hidden = (await run(cls('HiddenKeys'))).findings.find((f) => f.rule === 'hidden-text');
+  assert.equal(hidden?.count, 2);
+  for (const place of hidden.places) assert.equal(place.evidence, 'http://example.invalid');
+});
+
+test('running programs through reflection is found', async () => {
+  assert.deepEqual((await run(cls('ReflectedRun'))).rules, ['runs-programs']);
+});
+
+test('a webhook kept in a text file is found', async () => {
+  const address = 'https://discord.com/api/webhooks/000000000000000000/not-a-real-token';
+  for (const name of ['assets/config.json', 'data.bin', 'fabric.mod.json']) {
+    const result = await run([name, JSON.stringify({ address })]);
+    assert.deepEqual(result.rules, ['discord-webhook'], name);
+    assert.doesNotMatch(JSON.stringify(result), /not-a-real-token/);
+  }
+});
+
+test('a fake end record in the comment does not stop the scan', async () => {
+  const jar = Buffer.from(zip([cls('Webhook')]));
+  const comment = Buffer.alloc(40, 0x41);
+  comment.write('PK\x05\x06', 4, 'latin1');
+  jar.writeUInt16LE(comment.length, jar.length - 2);
+  const result = await scan('test.jar', new Uint8Array(Buffer.concat([jar, comment])));
+  assert.deepEqual(result.findings.map((f) => f.rule), ['discord-webhook']);
+});
+
+test('zip64 jars are read', async () => {
+  const jar = Buffer.from(zip([cls('Webhook')]));
+  const end = jar.length - 22;
+  const record = Buffer.alloc(56);
+  record.write('PK\x06\x06', 0, 'latin1');
+  record.writeBigUInt64LE(44n, 4);
+  record.writeBigUInt64LE(1n, 24);
+  record.writeBigUInt64LE(1n, 32);
+  record.writeBigUInt64LE(BigInt(jar.readUInt32LE(end + 12)), 40);
+  record.writeBigUInt64LE(BigInt(jar.readUInt32LE(end + 16)), 48);
+  const locator = Buffer.alloc(20);
+  locator.write('PK\x06\x07', 0, 'latin1');
+  locator.writeBigUInt64LE(BigInt(end), 8);
+  locator.writeUInt32LE(1, 16);
+  const last = Buffer.from(jar.subarray(end));
+  last.fill(0xff, 8, 20);
+  const result = await scan('test.jar', new Uint8Array(Buffer.concat([jar.subarray(0, end), record, locator, last])));
+  assert.deepEqual(result.findings.map((f) => f.rule), ['discord-webhook']);
+});
+
+test('a false encryption mark is reported and the class is still scanned', async () => {
+  const result = await scan('test.jar', zip([cls('Webhook')], { flags: 1 }));
+  assert.deepEqual(result.findings.map((f) => f.rule).sort(), ['discord-webhook', 'unreadable']);
+});

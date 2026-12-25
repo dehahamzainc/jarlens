@@ -47,6 +47,9 @@ It also opens jars inside jars, whatever their file name, and decodes text hidde
 - byte arrays, single letters joined together, Base64 or reversed letters
 - XOR with one key or a key that grows by one per letter
 - a fixed shift of each letter
+- XOR with a word kept in the same class
+
+It also checks text files inside the mod for webhook and Telegram bot addresses, and finds some classes that are used by name instead of directly.
 
 ## How it works
 
@@ -61,7 +64,7 @@ It also opens jars inside jars, whatever their file name, and decodes text hidde
 
 ## False alarm check
 
-On 25 December 2026, JarLens 0.2.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
+On 26 December 2026, JarLens 0.3.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
 
 | Result | Mods |
 | --- | --- |
