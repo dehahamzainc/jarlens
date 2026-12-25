@@ -1,0 +1,75 @@
+# JarLens
+
+Checks Minecraft mods for suspicious behavior **without running them**, and explains each finding in English or Turkish.
+
+[Türkçe](#türkçe)
+
+Fake mods can steal Minecraft sessions, Discord accounts and browser passwords. JarLens looks inside `.jar` files and shows what a mod is able to do and where in the mod it found it.
+
+- **Nothing to install.** Open `index.html` in a browser and drop your mods on the page.
+- **Private.** Files stay on your computer. The page's security policy blocks it from sending data.
+- **Small enough to read.** It uses no third-party packages.
+
+> **No findings does not prove that a mod is safe.** Well-hidden malware can get past any scan like this. A finding does not prove that a mod is harmful either.
+
+## Use
+
+**Browser:** download this repository, open `index.html` and choose your `.jar` files. You need a recent version of Chrome, Edge, Firefox or Safari.
+
+**Command line:** needs Node.js 22.2 or later.
+
+```
+node cli.mjs path/to/mods
+node cli.mjs --lang tr path/to/mod.jar
+node cli.mjs --json path/to/mods
+```
+
+The exit code is 1 if any mod is rated high or critical, and 2 if the command could not run.
+
+## What it looks for
+
+| Level | Examples |
+| --- | --- |
+| Critical | Session token use together with a webhook or bot address, searches for Discord login tokens |
+| High | Webhooks, browser password files, hidden addresses, network access and code loading in one class |
+| Medium | Session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, unreadable parts |
+| Low | Session token use alone, starting programs, loading extra code |
+
+It also opens jars inside jars and decodes text hidden with byte arrays, single-byte XOR, Base64 or reversed letters.
+
+## How it works
+
+`scanner.js` reads the zip directory and parses each Java class file. It collects the methods the class refers to, its text and any arrays filled with constants, then applies the rules. No mod code is loaded or run.
+
+## Limits
+
+- It cannot see code that a mod downloads later.
+- Strong obfuscation, encryption and native code can hide behavior from it.
+- Launcher, library and account mods can trigger findings for good reasons.
+- The rules have been tested on harmless samples, not on real malware.
+
+## Tests
+
+The tests need Node.js and a JDK (17 or later). They compile the harmless samples in `test/samples` and never run them.
+
+```
+npm test
+```
+
+## Reporting problems
+
+Open an issue for false alarms and missed behavior. Include the mod's name, version and official download page. **Do not upload malware or your own tokens.**
+
+## Türkçe
+
+JarLens, Minecraft modlarını **çalıştırmadan** inceler ve şüpheli noktaları nedenleriyle gösterir.
+
+1. Bu repoyu indir ve `index.html` dosyasını tarayıcıda aç.
+2. `.jar` dosyalarını sayfaya bırak.
+3. Bulguları oku. Dosyaların bilgisayarından çıkmaz.
+
+> **Bulgu olmaması modun güvenli olduğunu kanıtlamaz.** Bulgu olması da modun zararlı olduğunu kanıtlamaz.
+
+## Credits
+
+Built with [Claude](https://claude.com). Released under the [MIT License](LICENSE).

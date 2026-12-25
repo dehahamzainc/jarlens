@@ -1,0 +1,140 @@
+// Compiles the harmless samples with javac, packs them and scans them. The samples are never run.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { crc32, deflateRawSync } from 'node:zlib';
+import '../scanner.js';
+
+const { scan, RULES, LEVELS } = globalThis.JarLens;
+const samples = join(import.meta.dirname, 'samples');
+let out;
+
+before(() => {
+  out = mkdtempSync(join(tmpdir(), 'jarlens-'));
+  const sources = readdirSync(join(samples, 'demo')).map((f) => join(samples, 'demo', f));
+  execFileSync('javac', ['--release', '17', '-d', out, '-sourcepath', samples, ...sources]);
+});
+after(() => rmSync(out, { recursive: true, force: true }));
+
+const cls = (name) => [`demo/${name}.class`, readFileSync(join(out, 'demo', `${name}.class`))];
+
+function zip(files, { flags = 0, store = false } = {}) {
+  const parts = [];
+  const directory = [];
+  let offset = 0;
+  for (const [name, content] of files) {
+    const data = Buffer.from(content);
+    const packed = store ? data : deflateRawSync(data);
+    const title = Buffer.from(name);
+    const common = Buffer.alloc(26);
+    common.writeUInt16LE(20, 0);
+    common.writeUInt16LE(flags, 2);
+    common.writeUInt16LE(store ? 0 : 8, 4);
+    common.writeUInt32LE(crc32(data), 10);
+    common.writeUInt32LE(packed.length, 14);
+    common.writeUInt32LE(data.length, 18);
+    common.writeUInt16LE(title.length, 22);
+    const local = Buffer.concat([Buffer.from('PK\x03\x04'), common, title, packed]);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(offset, 10);
+    directory.push(Buffer.concat([Buffer.from('PK\x01\x02'), Buffer.from([20, 0]), common, tail.subarray(0, 14), title]));
+    parts.push(local);
+    offset += local.length;
+  }
+  const central = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.write('PK\x05\x06', 0, 'latin1');
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return new Uint8Array(Buffer.concat([...parts, central, end]));
+}
+
+const run = async (...files) => {
+  const result = await scan('test.jar', zip(files));
+  return { ...result, rules: result.findings.map((f) => f.rule).sort() };
+};
+
+test('a harmless class has no findings', async () => {
+  const result = await run(cls('Clean'));
+  assert.deepEqual(result.rules, []);
+  assert.equal(result.level, 'none');
+  assert.equal(result.classes, 1);
+});
+
+test('network access alone is not a finding', async () => {
+  assert.deepEqual((await run(cls('Network'))).rules, []);
+});
+
+test('token use is low alone, medium with network elsewhere, high in the same class', async () => {
+  assert.equal((await run(cls('TokenOnly'))).level, 'low');
+  assert.equal((await run(cls('TokenOnly'), cls('Network'))).level, 'medium');
+  assert.equal((await run(cls('TokenAndNetwork'))).level, 'high');
+});
+
+test('token use with a webhook is critical and the webhook secret is not shown', async () => {
+  const result = await run(cls('TokenOnly'), cls('Webhook'));
+  assert.equal(result.level, 'critical');
+  assert.ok(result.rules.includes('session-token-exfil'));
+  assert.ok(!JSON.stringify(result).includes('not-a-real-secret'));
+});
+
+test('text hidden in byte arrays, XOR and Base64 is decoded', async () => {
+  const result = await run(cls('Hidden'));
+  const hidden = result.findings.find((f) => f.rule === 'hidden-text');
+  assert.equal(hidden.count, 3);
+  for (const place of hidden.places) assert.equal(place.evidence, 'http://example.invalid');
+});
+
+test('browser file names are found', async () => {
+  assert.deepEqual((await run(cls('BrowserNames'))).rules, ['browser-data']);
+});
+
+test('remote code patterns are found', async () => {
+  assert.deepEqual((await run(cls('RemoteCode'))).rules, ['download-and-run', 'loads-code', 'remote-code', 'runs-programs']);
+});
+
+test('jars inside jars are scanned', async () => {
+  const result = await run(['META-INF/jars/inner.jar', zip([cls('Webhook')])]);
+  assert.equal(result.findings[0].places[0].path, 'META-INF/jars/inner.jar!/demo/Webhook.class');
+});
+
+test('uncompressed entries and data in front of the zip are read', async () => {
+  const jar = zip([cls('Webhook')], { store: true });
+  const result = await scan('test.jar', new Uint8Array(Buffer.concat([Buffer.from('prefix'), jar])));
+  assert.equal(result.findings[0].rule, 'discord-webhook');
+});
+
+test('a class disguised as a folder is still scanned', async () => {
+  const [name, data] = cls('Webhook');
+  assert.deepEqual((await run([`${name}/`, data])).rules, ['discord-webhook']);
+});
+
+test('anything unreadable is reported instead of skipped', async () => {
+  assert.deepEqual((await run(['demo/Broken.class', 'not a class'])).rules, ['unreadable']);
+  const encrypted = await scan('test.jar', zip([cls('Clean')], { flags: 1 }));
+  assert.equal(encrypted.findings[0].rule, 'unreadable');
+  for (const bytes of [new Uint8Array(), new Uint8Array(100), zip([cls('Clean')]).subarray(0, 200)]) {
+    assert.equal((await scan('bad.jar', bytes)).findings[0].rule, 'unreadable');
+  }
+});
+
+test('programs inside the jar are reported', async () => {
+  assert.deepEqual((await run(['tools/setup.exe', 'x'])).rules, ['program-inside']);
+});
+
+test('mod details are read', async () => {
+  const result = await run(['fabric.mod.json', '{"id":"demo","version":"1.2"}']);
+  assert.deepEqual(result.mod, { id: 'demo', version: '1.2' });
+});
+
+test('every rule has a known level and both languages', () => {
+  for (const [id, rule] of Object.entries(RULES)) {
+    assert.ok(LEVELS.includes(rule.level), id);
+    for (const lang of ['en', 'tr']) assert.equal(rule[lang].filter(Boolean).length, 2, id);
+  }
+});

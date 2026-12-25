@@ -1,0 +1,10 @@
+{
+  "name": "jarlens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Checks Minecraft mod jars for suspicious behavior without running them",
+  "license": "MIT",
+  "bin": { "jarlens": "cli.mjs" },
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22.2" }
+}

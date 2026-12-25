@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser itself blocks this page from sending anything out. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; img-src 'none'; media-src 'none'; font-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+<title>JarLens</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>JarLens</h1>
+  <button id="lang" type="button"></button>
+</header>
+<main>
+  <p id="intro"></p>
+  <label id="drop">
+    <input id="files" type="file" accept=".jar" multiple>
+    <strong id="dropTitle"></strong>
+    <span id="dropHint"></span>
+  </label>
+  <p id="status" role="status"></p>
+  <ol id="results"></ol>
+  <p id="note"></p>
+</main>
+<script src="scanner.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
