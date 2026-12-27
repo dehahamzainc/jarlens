@@ -281,3 +281,49 @@ test('traits from published malware reports are found', async () => {
   assert.deepEqual((await run(rawClass('_0123456789abcdef0123456789abcdef', [177]))).rules, ['fractureiser-name']);
   assert.deepEqual((await run(rawClass('_short', [177]))).rules, []);
 });
+
+const evidence = (result, rule) => result.findings.find((f) => f.rule === rule)?.places.map((p) => p.evidence);
+
+test('text hidden with a decoding method of the mod is worked out', async () => {
+  assert.deepEqual(evidence(await run(cls('EncodedCalls'), cls('TextDecoder')), 'hidden-text'), ['https://example.invalid/panel']);
+  assert.deepEqual(evidence(await run(cls('EncodedTable')), 'hidden-text'), ['https://example.invalid/table']);
+  assert.deepEqual(evidence(await run(cls('EncodedByCaller'), cls('CallerDecoder')), 'hidden-text'), ['https://example.invalid/caller']);
+});
+
+test('a method that never ends does not stop the scan', async () => {
+  // goto itself, in the start code of the class
+  const [name, data] = rawClass('<clinit>', [167, 0, 0]);
+  assert.deepEqual((await run([name, data])).rules, []);
+});
+
+test('text that cannot be read is reported next to risky abilities', async () => {
+  assert.deepEqual((await run(cls('Unreadable'))).rules, ['encrypted-text-risk']);
+});
+
+test('patterns for joining text are not taken for encryption', async () => {
+  assert.deepEqual((await run(cls('JoinPatterns'))).rules, []);
+});
+
+test('code loading is found in a class loader of its own and across classes', async () => {
+  assert.deepEqual((await run(cls('OwnLoader'))).rules, ['loads-code']);
+  assert.deepEqual((await run(cls('LockedLoader'))).rules, ['loads-code', 'locked-code']);
+  assert.deepEqual((await run(cls('SplitNetwork'), cls('OwnLoader'))).rules, ['loads-code', 'remote-code-linked']);
+});
+
+test('remote access abilities are critical together, not alone', async () => {
+  assert.equal((await run(cls('ScreenView'))).level, 'medium');
+  assert.equal((await run(cls('RemoteInput'), cls('Network'))).level, 'low');
+  assert.equal((await run(cls('ScreenView'), cls('RemoteInput'))).level, 'medium');
+  const both = await run(cls('ScreenView'), cls('RemoteInput'), cls('Network'));
+  assert.equal(both.level, 'critical');
+  assert.ok(both.rules.includes('remote-control'));
+  assert.ok((await run(cls('RemoteShell'))).rules.includes('remote-shell'));
+});
+
+test('names used by stealers and remote access malware are found', async () => {
+  for (const [sample, rule] of [['KeyNames', 'key-reading'], ['CommandTexts', 'hidden-command'], ['ProtectionTexts', 'disables-protection'],
+    ['WalletNames', 'wallets'], ['AccountNames', 'app-accounts'], ['LaunchArguments', 'launch-token'], ['JarWriter', 'changes-jars'], ['UploadTexts', 'upload-site']]) {
+    assert.deepEqual((await run(cls(sample))).rules, [rule], sample);
+  }
+  assert.deepEqual((await run(cls('StartsJava'))).rules, ['runs-programs', 'starts-java']);
+});

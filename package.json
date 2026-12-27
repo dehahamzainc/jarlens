@@ -1,6 +1,6 @@
 {
   "name": "jarlens",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Checks Minecraft mod jars for suspicious behavior without running them",
   "license": "MIT",

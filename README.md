@@ -41,10 +41,10 @@ The exit code is 1 if any mod is rated high or critical, and 2 if the command co
 
 | Level | Examples |
 | --- | --- |
-| Critical | Session token use together with a webhook or bot address, searches for Discord login tokens |
-| High | Webhooks, browser password files, hidden addresses, code disguised as a picture or text file, searches for analysis tools, network access and code loading in one class |
-| Medium | Indirect session token lookups, session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, connections that accept any certificate, address lookups over the web, unreadable parts |
-| Low | Session token use alone, starting programs, loading extra code |
+| Critical | Session token use together with a webhook or bot address, searches for Discord login tokens, several remote access (RAT) abilities together, commands that turn off virus protection |
+| High | Webhooks, browser password files, hidden addresses, code disguised as a picture or text file, searches for analysis tools, crypto wallets or Telegram and Steam sign-ins, hidden PowerShell commands, remote shells, encrypted code or text next to risky abilities, network access and code loading in one class |
+| Medium | Indirect session token lookups, session token and network use in different classes, startup entries, bare IP addresses, programs inside the jar, connections that accept any certificate, address lookups over the web, screen, camera or key access outside the game, file sharing and tunnel services, unreadable parts |
+| Low | Session token use alone, starting programs, loading extra code, microphone or mouse control |
 
 It also opens jars inside jars, whatever their file name, and decodes text hidden with:
 
@@ -53,12 +53,17 @@ It also opens jars inside jars, whatever their file name, and decodes text hidde
 - a fixed shift of each letter
 - XOR with a word kept in the same class
 - simple sums for each letter, also when the text is split into parts
+- a decoding method of the mod itself, including ones that use the name of the calling method as the key
 
 It also checks text files inside the mod for webhook and Telegram bot addresses, and finds some classes that are used by name instead of directly.
 
 ## How it works
 
-`scanner.js` reads the zip directory and parses each Java class file. It collects the methods the class refers to, its text and any arrays filled with constants, then applies the rules. No mod code is loaded or run.
+`scanner.js` reads the zip directory and parses each Java class file. It collects the methods the class refers to, its text and any arrays filled with constants, then applies the rules. No mod code is loaded or run by Java.
+
+To read text that a mod hides with its own method, JarLens works out that method step by step in a small calculator. It only knows numbers, arrays and text, stops after a fixed number of steps, and has no way to reach files, programs or the network.
+
+Each result on the page also has a link to VirusTotal, which shows whether antivirus programs know the file. Only the file's fingerprint (SHA-256) is in the link, and nothing is sent unless you click it.
 
 ## Limits
 
@@ -69,12 +74,12 @@ It also checks text files inside the mod for webhook and Telegram bot addresses,
 
 ## False alarm check
 
-On 26 December 2026, JarLens 0.4.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
+On 26 December 2026, JarLens 0.5.0 scanned 20 of the most downloaded Fabric mods for Minecraft 1.21.11 on Modrinth:
 
 | Result | Mods |
 | --- | --- |
-| No findings | 14 |
-| Low | 3 |
+| No findings | 13 |
+| Low | 4 |
 | Medium | 2 |
 | High | 1 |
 

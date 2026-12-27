@@ -8,6 +8,7 @@
       scanning: (i, n, name) => `${i}/${n} inceleniyor: ${name}`, done: (n) => `${n} dosya incelendi.`, noJar: 'Burada .jar dosyası yok. Mod dosyalarını seç.',
       none: 'Bulgu yok', low: 'Düşük', medium: 'Orta', high: 'Yüksek', critical: 'Kritik',
       empty: 'Bilinen şüpheli bir davranış bulunmadı. Bu, modun güvenli olduğunu kanıtlamaz.', more: (n) => `ve ${n} yer daha`, classes: (n) => `${n} sınıf`,
+      lookup: 'VirusTotal\'da ara', lookupNote: 'Antivirüslerin bu dosyayı tanıyıp tanımadığını gösterir. Dosyan yüklenmez, sadece parmak izi gönderilir.',
       note: 'Bulgu, modun zararlı olduğunu kanıtlamaz. Modları resmi sayfalarından indir. Şüpheli bir modu çalıştırdıysan Microsoft ve Discord şifreni temiz bir cihazdan değiştir.',
     },
     en: {
@@ -16,6 +17,7 @@
       scanning: (i, n, name) => `Checking ${i}/${n}: ${name}`, done: (n) => `Files checked: ${n}.`, noJar: 'There are no .jar files here. Choose your mod files.',
       none: 'No findings', low: 'Low', medium: 'Medium', high: 'High', critical: 'Critical',
       empty: 'No known suspicious behavior was found. This does not prove that the mod is safe.', more: (n) => `and ${n} more`, classes: (n) => `Classes: ${n}`,
+      lookup: 'Look up on VirusTotal', lookupNote: 'Shows whether antivirus programs know this file. Your file is not uploaded, only its fingerprint is sent.',
       note: 'A finding does not prove that a mod is harmful. Download mods from their official pages. If you ran a suspicious mod, change your Microsoft and Discord passwords from a clean device.',
     },
   };
@@ -32,6 +34,12 @@
     if (text !== undefined) node.textContent = text;
     return node;
   };
+
+  async function fingerprint(bytes) {
+    try {
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+    } catch { return ''; }
+  }
 
   function card(result) {
     const t = TEXT[lang];
@@ -61,6 +69,17 @@
       }
       if (finding.count > finding.places.length) list.append(el('li', '', t.more(finding.count - finding.places.length)));
       box.append(list);
+      details.append(box);
+    }
+    if (result.hash) {
+      const box = el('div', 'finding');
+      const link = el('a', '', t.lookup);
+      link.href = `https://www.virustotal.com/gui/file/${result.hash}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      const text = el('p', '', `${t.lookupNote} `);
+      text.append(link);
+      box.append(text);
       details.append(box);
     }
     item.append(details);
@@ -93,7 +112,7 @@
         render();
         let bytes;
         try { bytes = new Uint8Array(await file.arrayBuffer()); } catch { bytes = new Uint8Array(); }
-        results.push(await scan(file.name, bytes));
+        results.push({ ...await scan(file.name, bytes), hash: bytes.length ? await fingerprint(bytes) : '' });
         results.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level));
       }
       status = (t) => t.done(files.length);
